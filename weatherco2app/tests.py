@@ -5,6 +5,7 @@ HTTPS 強制（SECURE_SSL_REDIRECT）は本番向けの設定なので、
 """
 
 import base64
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import requests
@@ -20,17 +21,43 @@ def fake_world_bank_payload(rows):
     return [{"page": 1, "total": len(rows)}, rows]
 
 
-def patched_session(payload=None, exception=None):
-    """``views._build_session`` を差し替えるための patch オブジェクトを返す。"""
+def fake_response(status_code=200, payload=None):
+    response = MagicMock()
+    response.status_code = status_code
+    response.json.return_value = payload
+    response.raise_for_status.return_value = None
+    return response
+
+
+@contextmanager
+def patched_session(payload=None, exception=None, responses=None):
+    """``views._build_session`` を差し替える。再試行の待機は実時間を使わない。"""
     session = MagicMock()
     if exception is not None:
         session.get.side_effect = exception
+    elif responses is not None:
+        session.get.side_effect = responses
     else:
-        response = MagicMock()
-        response.json.return_value = payload
-        response.raise_for_status.return_value = None
-        session.get.return_value = response
-    return patch.object(views, "_build_session", return_value=session)
+        session.get.return_value = fake_response(payload=payload)
+
+    with (
+        patch.object(views, "_build_session", return_value=session),
+        patch.object(views.time, "sleep"),
+    ):
+        yield session
+
+
+class FakeClock:
+    """自分で進める時計。実時間を待たずに最悪ケースを再現するために使う。"""
+
+    def __init__(self):
+        self.elapsed = 0.0
+
+    def __call__(self):
+        return self.elapsed
+
+    def advance(self, seconds):
+        self.elapsed += seconds
 
 
 class CountryLookupTests(TestCase):
@@ -92,6 +119,49 @@ class FetchCo2DataTests(TestCase):
             result = views.fetch_co2_data("JPN", 2000, 2002)
 
         self.assertEqual([item["year"] for item in result], [2000, 2001, 2002])
+
+
+class ApiTimeBudgetTests(TestCase):
+    """Heroku のルーターは 30 秒で H12 を返し、Django のエラー画面も表示できない。
+
+    上流がハングしたときに「Application error」ではなく自前のエラー画面を
+    出せるよう、API 呼び出しは必ずその制限より手前で諦める必要がある。
+    """
+
+    def test_a_hanging_api_is_abandoned_before_the_heroku_router_limit(self):
+        clock = FakeClock()
+        session = MagicMock()
+
+        def hang(url, params=None, timeout=None):
+            # 各試行が読み取りタイムアウトいっぱいまで待たされる最悪ケース
+            clock.advance(timeout[1])
+            raise requests.exceptions.ReadTimeout("read timed out")
+
+        session.get.side_effect = hang
+
+        with (
+            patch.object(views, "_build_session", return_value=session),
+            patch.object(views.time, "monotonic", clock),
+            patch.object(views.time, "sleep", clock.advance),
+        ):
+            with self.assertRaises(requests.exceptions.Timeout):
+                views.fetch_co2_data("ESP", 2000, 2019)
+
+        self.assertGreaterEqual(session.get.call_count, 1)
+        self.assertLessEqual(clock.elapsed, views.API_TIME_BUDGET)
+        self.assertLess(clock.elapsed, views.HEROKU_ROUTER_LIMIT)
+
+    def test_a_temporary_server_error_is_retried(self):
+        rows = [{"date": "2000", "value": 1.0}]
+        responses = [
+            fake_response(status_code=503),
+            fake_response(status_code=200, payload=fake_world_bank_payload(rows)),
+        ]
+        with patched_session(responses=responses) as session:
+            result = views.fetch_co2_data("ESP", 2000, 2000)
+
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(result, [{"year": 2000, "co2_emission": 1.0}])
 
 
 class BuildGraphTests(TestCase):

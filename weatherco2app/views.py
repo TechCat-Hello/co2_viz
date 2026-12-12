@@ -1,6 +1,7 @@
 import base64
 import csv
 import logging
+import time
 import urllib.parse
 from io import BytesIO
 
@@ -15,8 +16,6 @@ from django.contrib import messages  # noqa: E402
 from django.http import HttpResponse  # noqa: E402
 from django.shortcuts import redirect, render  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
-from requests.adapters import HTTPAdapter  # noqa: E402
-from urllib3.util.retry import Retry  # noqa: E402
 
 from .countries import to_english_name, to_iso3  # noqa: E402
 
@@ -31,6 +30,18 @@ MIN_YEAR = 1960
 MAX_YEAR = 2024
 
 NO_DATA = "No data"
+
+# Heroku のルーターは 30 秒で応答がないと、アプリの処理を待たずに H12 を返す。
+# そうなると Django のエラー画面にすら到達できず、利用者には Heroku の
+# "Application error" が表示される。World Bank API は時折ハングするため、
+# API 呼び出し全体を 30 秒より十分短い時間で必ず打ち切る。
+HEROKU_ROUTER_LIMIT = 30.0  # 秒（変更不可。下の予算はこれより小さくすること）
+API_TIME_BUDGET = 15.0  # 秒。接続・読み取り・再試行・待機をすべて含む合計
+CONNECT_TIMEOUT = 5.0  # 秒
+MAX_ATTEMPTS = 3
+MIN_ATTEMPT_SECONDS = 1.0  # これ未満しか残っていなければ、もう試行しない
+BACKOFF_SECONDS = 1.0
+RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 
 def _set_font():
@@ -58,21 +69,52 @@ _set_font()
 
 
 def _build_session():
-    """一時的な遅延や 5xx に耐えるため、再試行つきの HTTP セッションを作る。"""
-    retry = Retry(
-        total=3,
-        connect=3,
-        read=3,
-        backoff_factor=1,
-        status_forcelist=[429, 500, 502, 503, 504],
-        allowed_methods=["GET"],
-        raise_on_status=False,
+    """World Bank API 用の HTTP セッションを作る。
+
+    再試行は urllib3 の Retry ではなく ``_get_within_budget`` で行う。
+    Retry は「合計で何秒まで」を指定できず、Heroku の 30 秒制限を
+    超えてしまうため。
+    """
+    return requests.Session()
+
+
+def _get_within_budget(session, url, params):
+    """``API_TIME_BUDGET`` 秒を超えない範囲で GET を再試行する。
+
+    残り時間をそのまま読み取りタイムアウトに割り当てるので、
+    上流がハングしても予算を超えて待ち続けることはない。
+    予算内に成功しなければ、最後に起きたエラーを送出する。
+    """
+    deadline = time.monotonic() + API_TIME_BUDGET
+    last_error = None
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        remaining = deadline - time.monotonic()
+        if remaining < MIN_ATTEMPT_SECONDS:
+            break
+
+        try:
+            response = session.get(
+                url,
+                params=params,
+                timeout=(min(CONNECT_TIMEOUT, remaining), remaining),
+            )
+        except requests.exceptions.RequestException as exc:
+            last_error = exc
+        else:
+            if response.status_code not in RETRY_STATUS_CODES:
+                response.raise_for_status()
+                return response
+            last_error = requests.exceptions.HTTPError(
+                f"World Bank API returned {response.status_code}", response=response
+            )
+
+        if attempt < MAX_ATTEMPTS:
+            time.sleep(min(BACKOFF_SECONDS * attempt, max(0.0, deadline - time.monotonic())))
+
+    raise last_error or requests.exceptions.Timeout(
+        "World Bank API did not respond within the time budget"
     )
-    session = requests.Session()
-    adapter = HTTPAdapter(max_retries=retry)
-    session.mount("https://", adapter)
-    session.mount("http://", adapter)
-    return session
 
 
 def fetch_co2_data(iso3_code, start_year, end_year):
@@ -89,10 +131,7 @@ def fetch_co2_data(iso3_code, start_year, end_year):
 
     session = _build_session()
     try:
-        # 接続 10 秒、読み取り 30 秒
-        response = session.get(api_url, params=params, timeout=(10, 30))
-        response.raise_for_status()
-        payload = response.json()
+        payload = _get_within_budget(session, api_url, params).json()
     finally:
         session.close()
 
