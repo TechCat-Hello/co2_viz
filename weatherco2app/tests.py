@@ -1,3 +1,225 @@
-from django.test import TestCase
+"""weatherco2app のテスト。
 
-# Create your tests here.
+HTTPS 強制（SECURE_SSL_REDIRECT）は本番向けの設定なので、
+ビュー経由のテストでは無効にしてアプリ自身の挙動だけを検証する。
+"""
+
+import base64
+from unittest.mock import MagicMock, patch
+
+import requests
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from weatherco2app import views
+from weatherco2app.countries import to_english_name, to_iso3
+
+
+def fake_world_bank_payload(rows):
+    """World Bank API の 2 要素構造（メタ情報 + データ）を模したレスポンス本体。"""
+    return [{"page": 1, "total": len(rows)}, rows]
+
+
+def patched_session(payload=None, exception=None):
+    """``views._build_session`` を差し替えるための patch オブジェクトを返す。"""
+    session = MagicMock()
+    if exception is not None:
+        session.get.side_effect = exception
+    else:
+        response = MagicMock()
+        response.json.return_value = payload
+        response.raise_for_status.return_value = None
+        session.get.return_value = response
+    return patch.object(views, "_build_session", return_value=session)
+
+
+class CountryLookupTests(TestCase):
+    def test_known_country_name_is_converted_to_iso3(self):
+        self.assertEqual(to_iso3("日本"), "JPN")
+
+    def test_alias_country_names_map_to_the_same_code(self):
+        self.assertEqual(to_iso3("アメリカ"), to_iso3("アメリカ合衆国"))
+
+    def test_unknown_country_name_returns_none(self):
+        self.assertIsNone(to_iso3("ワカンダ"))
+
+    def test_iso3_is_converted_to_english_name(self):
+        self.assertEqual(to_english_name("JPN"), "Japan")
+
+    def test_unknown_iso3_falls_back_to_the_code(self):
+        self.assertEqual(to_english_name("XXX"), "XXX")
+
+
+class FetchCo2DataTests(TestCase):
+    def test_years_missing_from_the_api_are_filled_with_no_data(self):
+        rows = [
+            {"date": "2000", "value": 1000.0},
+            {"date": "2002", "value": 1200.0},
+        ]
+        with patched_session(fake_world_bank_payload(rows)):
+            result = views.fetch_co2_data("JPN", 2000, 2002)
+
+        self.assertEqual(
+            result,
+            [
+                {"year": 2000, "co2_emission": 1000.0},
+                {"year": 2001, "co2_emission": views.NO_DATA},
+                {"year": 2002, "co2_emission": 1200.0},
+            ],
+        )
+
+    def test_null_values_from_the_api_become_no_data(self):
+        rows = [{"date": "1999", "value": None}]
+        with patched_session(fake_world_bank_payload(rows)):
+            result = views.fetch_co2_data("JPN", 1999, 1999)
+
+        self.assertEqual(result, [{"year": 1999, "co2_emission": views.NO_DATA}])
+
+    def test_empty_result_set_still_covers_the_whole_period(self):
+        with patched_session(fake_world_bank_payload([])):
+            result = views.fetch_co2_data("JPN", 1990, 1993)
+
+        self.assertEqual([item["year"] for item in result], [1990, 1991, 1992, 1993])
+        self.assertTrue(all(item["co2_emission"] == views.NO_DATA for item in result))
+
+    def test_results_are_sorted_by_year_even_if_the_api_is_not(self):
+        rows = [
+            {"date": "2002", "value": 3.0},
+            {"date": "2000", "value": 1.0},
+            {"date": "2001", "value": 2.0},
+        ]
+        with patched_session(fake_world_bank_payload(rows)):
+            result = views.fetch_co2_data("JPN", 2000, 2002)
+
+        self.assertEqual([item["year"] for item in result], [2000, 2001, 2002])
+
+
+class BuildGraphTests(TestCase):
+    def test_graph_is_returned_as_a_base64_encoded_png(self):
+        co2_data = [
+            {"year": 2000, "co2_emission": 100.0},
+            {"year": 2001, "co2_emission": views.NO_DATA},
+        ]
+        encoded = views.build_graph(co2_data, "title")
+
+        self.assertIsNotNone(encoded)
+        self.assertTrue(base64.b64decode(encoded).startswith(b"\x89PNG"))
+
+    def test_no_graph_is_produced_without_data(self):
+        self.assertIsNone(views.build_graph([], "title"))
+
+
+@override_settings(SECURE_SSL_REDIRECT=False)
+class SubmitDataTests(TestCase):
+    def setUp(self):
+        self.url = reverse("weatherco2app:submit_data")
+
+    def post(self, **overrides):
+        payload = {"country": "日本", "start_year": "2000", "end_year": "2002"}
+        payload.update(overrides)
+        return self.client.post(self.url, payload)
+
+    def test_valid_request_renders_the_table_and_the_graph(self):
+        rows = [{"date": "2000", "value": 1234.5}]
+        with patched_session(fake_world_bank_payload(rows)):
+            response = self.post()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "weatherco2app/result.html")
+        self.assertContains(response, "1234.5")
+        self.assertIsNotNone(response.context["graph_data"])
+
+    def test_unknown_country_name_is_rejected(self):
+        response = self.post(country="ワカンダ")
+
+        self.assertTemplateUsed(response, "weatherco2app/error.html")
+        self.assertContains(response, "有効な国名ではありません")
+
+    def test_end_year_before_start_year_is_rejected(self):
+        response = self.post(start_year="2010", end_year="2005")
+
+        self.assertTemplateUsed(response, "weatherco2app/error.html")
+        self.assertContains(response, "終了年は開始年以降")
+
+    def test_non_numeric_year_is_rejected(self):
+        response = self.post(start_year="去年")
+
+        self.assertTemplateUsed(response, "weatherco2app/error.html")
+        self.assertContains(response, "無効な年")
+
+    def test_year_outside_the_supported_range_is_rejected(self):
+        # フォームの min/max はブラウザ側の制限なので、サーバー側でも弾く必要がある
+        response = self.post(start_year="1800", end_year="1900")
+
+        self.assertTemplateUsed(response, "weatherco2app/error.html")
+        self.assertContains(response, "範囲で指定してください")
+
+    def test_api_timeout_is_shown_as_an_error_page(self):
+        with patched_session(exception=requests.exceptions.Timeout()):
+            # assertLogs は失敗をログに残していることの確認も兼ねる
+            with self.assertLogs("weatherco2app.views", level="WARNING"):
+                response = self.post()
+
+        self.assertTemplateUsed(response, "weatherco2app/error.html")
+        self.assertContains(response, "タイムアウト")
+
+    def test_api_failure_does_not_leak_internal_details(self):
+        failure = requests.exceptions.ConnectionError("https://secret.internal")
+        with patched_session(exception=failure):
+            with self.assertLogs("weatherco2app.views", level="ERROR"):
+                response = self.post()
+
+        self.assertTemplateUsed(response, "weatherco2app/error.html")
+        self.assertNotContains(response, "secret.internal")
+
+    def test_get_without_a_previous_search_shows_the_input_form(self):
+        response = self.client.get(self.url)
+
+        self.assertTemplateUsed(response, "weatherco2app/user_input_form.html")
+
+
+@override_settings(SECURE_SSL_REDIRECT=False)
+class DownloadTests(TestCase):
+    def setUp(self):
+        self.url = reverse("weatherco2app:submit_data")
+        rows = [{"date": "2000", "value": 1234.5}, {"date": "2001", "value": None}]
+        with patched_session(fake_world_bank_payload(rows)):
+            self.client.post(
+                self.url,
+                {"country": "日本", "start_year": "2000", "end_year": "2001"},
+            )
+
+    def test_csv_download_contains_the_searched_data(self):
+        response = self.client.get(self.url, {"download": "csv"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "text/csv")
+        body = response.content.decode("utf-8")
+        self.assertIn("Year,CO2 Emission (MtCO2e)", body)
+        self.assertIn("2000,1234.5", body)
+        self.assertIn(f"2001,{views.NO_DATA}", body)
+
+    def test_csv_filename_is_percent_encoded_for_japanese_country_names(self):
+        response = self.client.get(self.url, {"download": "csv"})
+
+        # 日本語をそのまま入れるとヘッダーが壊れるため、URL エンコードされている必要がある
+        self.assertIn("filename*=UTF-8''", response["Content-Disposition"])
+        self.assertNotIn("日本", response["Content-Disposition"])
+
+    def test_excel_download_returns_an_xlsx_file(self):
+        response = self.client.get(self.url, {"download": "excel"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response["Content-Type"],
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        # xlsx は ZIP 形式なので PK シグネチャで始まる
+        self.assertTrue(response.content.startswith(b"PK"))
+
+    def test_download_without_a_previous_search_redirects_to_the_form(self):
+        self.client.session.flush()
+        fresh_client = self.client_class()
+        response = fresh_client.get(self.url, {"download": "csv"})
+
+        self.assertRedirects(response, reverse("weatherco2app:user_input"))

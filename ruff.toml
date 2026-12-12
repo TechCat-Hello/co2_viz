@@ -1,0 +1,12 @@
+# ruff の設定（CI の Lint ステップで使用）
+target-version = "py313"
+line-length = 110
+
+exclude = [
+    "staticfiles",
+    "weatherco2app/migrations",
+]
+
+[lint]
+# E: pycodestyle, F: pyflakes, I: import の並び順, UP: 新しい文法への置き換え, B: バグを招きやすい書き方
+select = ["E", "F", "I", "UP", "B"]
