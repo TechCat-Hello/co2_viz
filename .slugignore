@@ -1,15 +1,16 @@
-*.log
+# Heroku のスラグ（デプロイ成果物）に含めないファイル
+.git/
+.github/
 *.md
-node_modules/
-venv/
-.env
-tests/
+image/
+ruff.toml
+requirements.in
+
 __pycache__/
-*.pdf
-*.psd
-test/
-spec/
 *.pyc
+*.log
 *.swp
 .pytest_cache/
-git/
+.ruff_cache/
+venv/
+node_modules/
