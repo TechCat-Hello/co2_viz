@@ -4,7 +4,7 @@ charset-normalizer==3.5.2
 contourpy==1.4.0
 cycler==0.12.1
 dj-database-url==2.3.0
-Django==5.2.18
+Django==5.2.20
 et_xmlfile==2.0.0
 fonttools==4.68.0
 gunicorn==23.0.0
