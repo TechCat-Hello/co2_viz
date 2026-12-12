@@ -112,7 +112,9 @@ else:
     }
 
 # World Bank API のレスポンスを保存するキャッシュ。
-# CO₂ 排出量は年次で更新される統計なので、長めに保持してよい。
+# 国ごとに全期間（1960〜2024）をまとめて保存するので、一度取得した国は
+# どの期間を指定されても API を叩かずに応答できる（キー数は国数と同じ）。
+# CO₂ 排出量は年次で更新される統計なので、30 日保持して問題ない。
 #
 # プロセス内キャッシュ（LocMemCache）ではなく DB キャッシュを使う理由:
 #   - Heroku の dyno は 1 日 1 回再起動するため、プロセス内だと毎日消える
@@ -123,7 +125,7 @@ CACHES = {
     'default': {
         'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
         'LOCATION': 'co2_data_cache',
-        'TIMEOUT': 60 * 60 * 24,  # 24 時間
+        'TIMEOUT': 60 * 60 * 24 * 30,  # 30 日
         'OPTIONS': {
             'MAX_ENTRIES': 1000,
         },

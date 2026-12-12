@@ -16,6 +16,7 @@ from django.urls import reverse
 
 from weatherco2app import views
 from weatherco2app.countries import to_english_name, to_iso3
+from weatherco2app.management.commands.warm_cache import Command as WarmCacheCommand
 
 TEST_CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
@@ -208,17 +209,64 @@ class CacheTests(CacheIsolatedTestCase):
         self.assertEqual(session.get.call_count, 1, "復旧後は API を叩き直す必要がある")
         self.assertEqual(result, [{"year": 2000, "co2_emission": 310.3327}])
 
-    def test_different_countries_and_periods_do_not_share_an_entry(self):
+    def test_different_countries_do_not_share_an_entry(self):
         with patched_session(fake_world_bank_payload([{"date": "2000", "value": 1.0}])):
             spain = views.fetch_co2_data("ESP", 2000, 2000)
         with patched_session(fake_world_bank_payload([{"date": "2000", "value": 2.0}])):
             france = views.fetch_co2_data("FRA", 2000, 2000)
-        with patched_session(fake_world_bank_payload([{"date": "2001", "value": 3.0}])):
-            spain_other_year = views.fetch_co2_data("ESP", 2001, 2001)
 
         self.assertEqual(spain, [{"year": 2000, "co2_emission": 1.0}])
         self.assertEqual(france, [{"year": 2000, "co2_emission": 2.0}])
-        self.assertEqual(spain_other_year, [{"year": 2001, "co2_emission": 3.0}])
+
+    def test_another_period_of_a_cached_country_does_not_call_the_api(self):
+        # キャッシュを国単位にしている理由そのもの。
+        # 期間を変えても API を叩かないので、事前に全 72 か国を埋めれば
+        # どんな期間を入力されても即座に表示できる。
+        rows = [
+            {"date": "2000", "value": 1.0},
+            {"date": "2001", "value": 2.0},
+            {"date": "2002", "value": 3.0},
+        ]
+        with patched_session(fake_world_bank_payload(rows)):
+            views.fetch_co2_data("ESP", 2000, 2000)
+
+        with patched_session(fake_world_bank_payload([])) as session:
+            other_period = views.fetch_co2_data("ESP", 2001, 2002)
+
+        self.assertEqual(session.get.call_count, 0, "別の期間でも API を叩いてはいけない")
+        self.assertEqual(
+            other_period,
+            [
+                {"year": 2001, "co2_emission": 2.0},
+                {"year": 2002, "co2_emission": 3.0},
+            ],
+        )
+
+    def test_the_whole_year_range_is_requested_so_the_cache_can_be_reused(self):
+        with patched_session(fake_world_bank_payload([])) as session:
+            views.fetch_co2_data("ESP", 2005, 2006)
+
+        params = session.get.call_args.kwargs["params"]
+        self.assertEqual(params["date"], f"{views.MIN_YEAR}:{views.MAX_YEAR}")
+
+    def test_force_refetches_an_already_cached_country(self):
+        with patched_session(fake_world_bank_payload([{"date": "2000", "value": 1.0}])):
+            views.load_country_data("ESP")
+
+        with patched_session(fake_world_bank_payload([{"date": "2000", "value": 9.0}])) as session:
+            refreshed = views.load_country_data("ESP", force=True)
+
+        self.assertEqual(session.get.call_count, 1)
+        self.assertEqual(refreshed, {2000: 9.0})
+
+
+class WarmCacheCommandTests(TestCase):
+    def test_the_help_text_prints_on_a_japanese_windows_console(self):
+        # Windows の日本語コンソールは cp932。help に「CO₂」のような cp932 に無い
+        # 文字を入れると `manage.py warm_cache --help` が UnicodeEncodeError で
+        # 落ちる。Linux（CI / Heroku）では再現しないので、ここで止める。
+        parser = WarmCacheCommand().create_parser("manage.py", "warm_cache")
+        parser.format_help().encode("cp932")
 
 
 class BuildGraphTests(TestCase):

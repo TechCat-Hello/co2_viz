@@ -118,29 +118,21 @@ def _get_within_budget(session, url, params):
     )
 
 
-def _cache_key(iso3_code, start_year, end_year):
-    """キャッシュキー。保存形式を変えたら ``v1`` を上げて古い値を無効化する。"""
-    return f"co2:v1:{iso3_code}:{start_year}:{end_year}"
+def _cache_key(iso3_code):
+    """キャッシュキー。保存形式を変えたら ``v2`` を上げて古い値を無効化する。"""
+    return f"co2:v2:{iso3_code}"
 
 
-def fetch_co2_data(iso3_code, start_year, end_year):
-    """CO₂ 排出量を取得し、年の昇順で返す。
+def _fetch_all_years(iso3_code):
+    """その国の全期間を取得し、``{年: 排出量}`` で返す。
 
-    同じ国・期間の問い合わせはキャッシュから返し、World Bank API を叩かない。
-    取得に失敗した場合はキャッシュに保存しない（一時的な障害を長時間
-    保持してしまうと、API が復旧しても画面が直らなくなるため）。
-
-    データが無い年も ``NO_DATA`` で埋めて、指定期間が途切れないようにする。
+    利用者が指定した期間ではなく常に全期間を取りに行くのは、同じ国を
+    別の期間で検索したときにキャッシュを使い回せるようにするため。
+    返るのは最大でも 1 年 1 件なので、期間を絞る場合と速度はほぼ変わらない。
     """
-    key = _cache_key(iso3_code, start_year, end_year)
-    cached = cache.get(key)
-    if cached is not None:
-        logger.info("Cache hit: %s", key)
-        return cached
-
     api_url = WORLD_BANK_API.format(iso3=iso3_code, indicator=WORLD_BANK_INDICATOR)
     params = {
-        "date": f"{start_year}:{end_year}",
+        "date": f"{MIN_YEAR}:{MAX_YEAR}",
         "format": "json",
         "per_page": 500,
     }
@@ -159,15 +151,38 @@ def fetch_co2_data(iso3_code, start_year, end_year):
                 continue
             value = item.get("value")
             by_year[int(year)] = value if value is not None else NO_DATA
+    return by_year
 
-    co2_data = [
+
+def load_country_data(iso3_code, force=False):
+    """国の全期間データをキャッシュ優先で返す。``warm_cache`` からも使う。
+
+    取得に失敗した場合はキャッシュに保存しない（一時的な障害を長時間
+    保持してしまうと、API が復旧しても画面が直らなくなるため）。
+    """
+    key = _cache_key(iso3_code)
+    if not force:
+        cached = cache.get(key)
+        if cached is not None:
+            logger.info("Cache hit: %s", key)
+            return cached
+
+    by_year = _fetch_all_years(iso3_code)
+    # ここに到達するのは取得に成功したときだけ。失敗時は上で例外が送出される。
+    cache.set(key, by_year)
+    return by_year
+
+
+def fetch_co2_data(iso3_code, start_year, end_year):
+    """指定期間の CO₂ 排出量を年の昇順で返す。
+
+    データが無い年も ``NO_DATA`` で埋めて、指定期間が途切れないようにする。
+    """
+    by_year = load_country_data(iso3_code)
+    return [
         {"year": year, "co2_emission": by_year.get(year, NO_DATA)}
         for year in range(start_year, end_year + 1)
     ]
-
-    # ここに到達するのは取得に成功したときだけ。失敗時は上で例外が送出される。
-    cache.set(key, co2_data)
-    return co2_data
 
 
 def build_graph(co2_data, title):

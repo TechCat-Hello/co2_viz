@@ -28,7 +28,7 @@
 | グラフ描画 | matplotlib（`Agg` バックエンド） |
 | データソース | [World Bank Indicators API](https://datahelpdesk.worldbank.org/knowledgebase/articles/889392)（指標: `EN.GHG.CO2.MT.CE.AR5`） |
 | DB | PostgreSQL（本番） / SQLite（開発） |
-| キャッシュ | Django DB キャッシュ（API レスポンスを24時間保持） |
+| キャッシュ | Django DB キャッシュ（国ごとの全期間を30日保持） |
 | 配信 | Gunicorn + WhiteNoise |
 | インフラ | Heroku |
 | CI | GitHub Actions（ruff による Lint + Django テスト） |
@@ -131,6 +131,28 @@ pip install ruff
 ruff check .
 ```
 
+## キャッシュのウォームアップ（任意）
+
+World Bank API は時折応答しなくなります。全対象国のデータを先に読み込んでおくと、
+API の状態に関係なくアプリが即座に結果を返せます。**実行は任意**で、行わなくても
+アプリは正常に動作します（検索のたびにキャッシュが埋まります）。
+
+```bash
+# ローカル
+python manage.py warm_cache
+
+# 本番（Heroku）
+heroku run python manage.py warm_cache --app co2-viz
+```
+
+失敗した国だけを時間をおいて自動で再試行します。オプション:
+
+| オプション | 既定値 | 説明 |
+| --- | --- | --- |
+| `--retries` | 3 | 失敗した国をやり直す回数 |
+| `--wait` | 30 | やり直すまでの待機秒数 |
+| `--force` | - | キャッシュ済みの国も取得し直す |
+
 ## セキュリティ・運用方針
 
 - シークレットは環境変数（Heroku Config Vars）で管理し、リポジトリには含めていません。
@@ -155,9 +177,11 @@ ruff check .
 ├── .github/workflows/ci.yml   # GitHub Actions（Lint + テスト）
 ├── weatherco2app/
 │   ├── countries.py           # 日本語国名 ⇔ ISO3 コードの変換
-│   ├── views.py               # API 取得・グラフ生成・ファイル出力
+│   ├── views.py               # API 取得・キャッシュ・グラフ生成・ファイル出力
 │   ├── tests.py               # テスト
 │   ├── urls.py
+│   ├── management/commands/
+│   │   └── warm_cache.py      # 全対象国のデータを先読みする管理コマンド
 │   └── templates/weatherco2app/
 ├── weatherco2project/         # Django プロジェクト設定
 ├── Aptfile                    # Heroku 用フォント（日本語表示対応）
@@ -171,11 +195,15 @@ ruff check .
   タイムアウトを設定し、障害時はエラー画面を返します。
   例外の詳細は画面に出さずログにのみ記録します。
 - **外部 API への依存を減らすキャッシュ**: CO₂ 排出量は年次更新の統計なので、
-  国・期間ごとの取得結果を **24 時間キャッシュ**し、同じ検索では World Bank API を
-  叩きません。バックエンドにプロセス内キャッシュではなく DB キャッシュを選んだのは、
+  取得結果を **30 日キャッシュ**します。キャッシュの単位を「国 × 期間」ではなく
+  **国ごとの全期間（1960〜2024）**にしているのが要点で、一度取得した国は
+  どの期間を指定されても API を叩きません。「国 × 開始年 × 終了年」だと
+  組み合わせが 15 万通りを超え、事前に温めることも実質不可能になります
+  （この方式ならキー数は国数と同じ 72 件）。
+  バックエンドにプロセス内キャッシュではなく DB キャッシュを選んだのは、
   Heroku の dyno が 1 日 1 回再起動し、gunicorn も複数ワーカーで動くためです
   （Postgres はセッション用に既に使っており、追加のアドオンは不要）。
-  **失敗はキャッシュしません** — 一時的な障害を 24 時間保持すると、API が復旧しても
+  **失敗はキャッシュしません** — 一時的な障害を保持すると、API が復旧しても
   画面が直らなくなるためです。
 - **プラットフォーム制約に合わせた時間設計**: Heroku のルーターは 30 秒で応答が
   ないとアプリの処理を待たずに H12 を返すため、そのままでは Django のエラー画面に
