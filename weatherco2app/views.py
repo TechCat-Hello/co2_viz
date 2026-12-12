@@ -1,332 +1,294 @@
-import matplotlib
-matplotlib.use('Agg')  # バックエンドをAggに設定
-import matplotlib.pyplot as plt
-import requests
-from requests.adapters import HTTPAdapter
 import base64
-from io import BytesIO
-from matplotlib import font_manager
 import csv
-import pandas as pd
-from django.shortcuts import render, redirect
-from django.http import HttpResponse
-from django.contrib import messages
+import logging
 import urllib.parse
-import os
-import pycountry
-from django.views.generic import TemplateView
-from urllib3.util.retry import Retry
+from io import BytesIO
 
-def set_font():
+import matplotlib
+
+matplotlib.use("Agg")  # GUI のない環境で描画するため、先にバックエンドを設定する
+
+import matplotlib.pyplot as plt  # noqa: E402
+import pandas as pd  # noqa: E402
+import requests  # noqa: E402
+from django.contrib import messages  # noqa: E402
+from django.http import HttpResponse  # noqa: E402
+from django.shortcuts import redirect, render  # noqa: E402
+from matplotlib import font_manager  # noqa: E402
+from requests.adapters import HTTPAdapter  # noqa: E402
+from urllib3.util.retry import Retry  # noqa: E402
+
+from .countries import to_english_name, to_iso3  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+# World Bank の CO₂ 排出量指標（単位: Mt CO₂e）
+WORLD_BANK_INDICATOR = "EN.GHG.CO2.MT.CE.AR5"
+WORLD_BANK_API = "https://api.worldbank.org/v2/country/{iso3}/indicator/{indicator}"
+
+# World Bank が提供するデータの範囲。フォームの min/max と揃えている。
+MIN_YEAR = 1960
+MAX_YEAR = 2024
+
+NO_DATA = "No data"
+
+
+def _set_font():
+    """日本語を含むフォントがあれば使う。無ければデフォルトにフォールバックする。"""
     font_paths = [
-        '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-        '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
-        '/app/.fonts/NotoSansCJK-Regular.ttc'  # Heroku環境用
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/app/.fonts/NotoSansCJK-Regular.ttc",  # Heroku 環境用
     ]
 
     for font_path in font_paths:
         try:
             font_prop = font_manager.FontProperties(fname=font_path)
-            plt.rcParams['font.family'] = font_prop.get_name()
-            print(f"Font set to: {font_prop.get_name()}")
+            plt.rcParams["font.family"] = font_prop.get_name()
+            logger.info("Font set to: %s", font_prop.get_name())
             return
-        except Exception as e:
-            print(f"Failed to set font {font_path}: {e}")
-    
-    # すべてのフォント設定に失敗した場合、デフォルトフォントを設定
-    print("Setting default sans-serif font")
-    plt.rcParams['font.family'] = 'sans-serif'
-    
-# 日本語の国名とISO3コードのマッピング
-country_to_iso3 = {
-    "アフガニスタン": "AFG",
-    "アルバニア": "ALB",
-    "アルジェリア": "DZA",
-    "アメリカ合衆国": "USA",
-    "アメリカ": "USA",
-    "アルゼンチン": "ARG",
-    "オーストラリア": "AUS",
-    "オーストリア": "AUT",
-    "バングラデシュ": "BGD",
-    "ベルギー": "BEL",
-    "ブラジル": "BRA",
-    "カナダ": "CAN",
-    "チリ": "CHL",
-    "中国": "CHN",
-    "コロンビア": "COL",
-    "チェコ": "CZE",
-    "エジプト": "EGY",
-    "フランス": "FRA",
-    "ドイツ": "DEU",
-    "インド": "IND",
-    "インドネシア": "IDN",
-    "イラン": "IRN",
-    "イラク": "IRQ",
-    "イスラエル": "ISR",
-    "イタリア": "ITA",
-    "ジャマイカ": "JAM",
-    "日本": "JPN",
-    "ヨルダン": "JOR",
-    "カザフスタン": "KAZ",
-    "ケニア": "KEN",
-    "韓国": "KOR",
-    "クウェート": "KWT",
-    "ラトビア": "LVA",
-    "レバノン": "LBN",
-    "リビア": "LBY",
-    "リトアニア": "LTU",
-    "ルクセンブルク": "LUX",
-    "メキシコ": "MEX",
-    "モロッコ": "MAR",
-    "モザンビーク": "MOZ",
-    "オランダ": "NLD",
-    "ニュージーランド": "NZL",
-    "ノルウェー": "NOR",
-    "パキスタン": "PAK",
-    "パナマ": "PAN",
-    "ペルー": "PER",
-    "フィリピン": "PHL",
-    "ポーランド": "POL",
-    "ポルトガル": "PRT",
-    "カタール": "QAT",
-    "ルーマニア": "ROU",
-    "ロシア": "RUS",
-    "サウジアラビア": "SAU",
-    "シンガポール": "SGP",
-    "南アフリカ": "ZAF",
-    "南アフリカ共和国": "ZAF",
-    "スペイン": "ESP",
-    "スリランカ": "LKA",
-    "スウェーデン": "SWE",
-    "スイス": "CHE",
-    "シリア": "SYR",
-    "台湾": "TWN",
-    "タンザニア": "TZA",
-    "タイ": "THA",
-    "トルコ": "TUR",
-    "ウガンダ": "UGA",
-    "ウクライナ": "UKR",
-    "アラブ首長国連邦": "ARE",
-    "イギリス": "GBR",
-    "ウルグアイ": "URY",
-    "ベネズエラ": "VEN",
-    "ベトナム": "VNM",
-    "イエメン": "YEM",
-    "ジンバブエ": "ZWE"
-}
+        except Exception:
+            logger.debug("Failed to set font: %s", font_path, exc_info=True)
 
-def get_iso3_from_japanese_country_name(country_name):
-    if country_name in country_to_iso3:
-        return country_to_iso3[country_name]
-    else:
-        return "Invalid country name"
+    logger.info("No bundled font found; falling back to the default sans-serif font")
+    plt.rcParams["font.family"] = "sans-serif"
 
-#  ISO3コードから国名（英語）を取得
-def get_country_name_from_iso3(iso3_code):
+
+_set_font()
+
+
+def _build_session():
+    """一時的な遅延や 5xx に耐えるため、再試行つきの HTTP セッションを作る。"""
+    retry = Retry(
+        total=3,
+        connect=3,
+        read=3,
+        backoff_factor=1,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+        raise_on_status=False,
+    )
+    session = requests.Session()
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
+def fetch_co2_data(iso3_code, start_year, end_year):
+    """World Bank API から CO₂ 排出量を取得し、年の昇順で返す。
+
+    データが無い年も ``NO_DATA`` で埋めて、指定期間が途切れないようにする。
+    """
+    api_url = WORLD_BANK_API.format(iso3=iso3_code, indicator=WORLD_BANK_INDICATOR)
+    params = {
+        "date": f"{start_year}:{end_year}",
+        "format": "json",
+        "per_page": 500,
+    }
+
+    session = _build_session()
     try:
-        country = pycountry.countries.get(alpha_3=iso3_code)
-        return country.name if country else "Unknown"
-    except KeyError:
-        return "Unknown"
+        # 接続 10 秒、読み取り 30 秒
+        response = session.get(api_url, params=params, timeout=(10, 30))
+        response.raise_for_status()
+        payload = response.json()
+    finally:
+        session.close()
 
-# フォント設定を初期化時に実行
-set_font()
+    by_year = {}
+    if payload and len(payload) > 1 and payload[1]:
+        for item in payload[1]:
+            year = item.get("date")
+            if not year:
+                continue
+            value = item.get("value")
+            by_year[int(year)] = value if value is not None else NO_DATA
 
-#ユーザー入力フォームを表示
+    return [
+        {"year": year, "co2_emission": by_year.get(year, NO_DATA)}
+        for year in range(start_year, end_year + 1)
+    ]
+
+
+def build_graph(co2_data, title):
+    """CO₂ 排出量の棒グラフを描画し、Base64 エンコードした PNG を返す。"""
+    if not co2_data:
+        return None
+
+    years = [item["year"] for item in co2_data]
+    # 欠損年を 0 として描くと「排出量ゼロ」に見えてしまうため NaN にして棒を描かない
+    emissions = [
+        item["co2_emission"] if isinstance(item["co2_emission"], (int, float)) else float("nan")
+        for item in co2_data
+    ]
+
+    fig = plt.figure(figsize=(8, 5))
+    try:
+        plt.bar(years, emissions)
+        plt.title(title, fontname="DejaVu Sans")
+        plt.xlabel("Year")
+        plt.ylabel("CO₂ Emissions (MtCO2e)")
+        plt.tight_layout()
+
+        buffer = BytesIO()
+        plt.savefig(buffer, format="png")
+        buffer.seek(0)
+        graph_data = base64.b64encode(buffer.read()).decode("utf-8")
+        buffer.close()
+    finally:
+        # メモリリーク防止のため、例外時も必ずクローズする
+        plt.close(fig)
+
+    return graph_data
+
+
+def _parse_years(request):
+    """開始年・終了年を検証する。``(start_year, end_year, error)`` を返す。"""
+    try:
+        start_year = int(request.POST.get("start_year", "").strip())
+        end_year = int(request.POST.get("end_year", "").strip())
+    except ValueError:
+        return None, None, "無効な年が選択されました。"
+
+    if not (MIN_YEAR <= start_year <= MAX_YEAR and MIN_YEAR <= end_year <= MAX_YEAR):
+        return None, None, f"年は{MIN_YEAR}年から{MAX_YEAR}年の範囲で指定してください。"
+
+    if end_year < start_year:
+        return None, None, "終了年は開始年以降の年を選択してください。"
+
+    return start_year, end_year, None
+
+
 def user_input_view(request):
-    return render(request, 'weatherco2app/user_input_form.html')
+    """ユーザー入力フォームを表示する。"""
+    return render(request, "weatherco2app/user_input_form.html")
+
 
 def submit_data(request):
     if request.method == "POST":
-        # ユーザー入力を取得
         country = request.POST.get("country", "").strip()
-        start_year = request.POST.get("start_year", "").strip()
-        end_year = request.POST.get("end_year", "").strip()
 
-        # 整数に変換
-        try:
-            start_year = int(start_year)
-            end_year = int(end_year)
-        except ValueError:
-            return render(request, 'weatherco2app/result.html', {"error": "無効な年が選択されました。"})
+        start_year, end_year, error = _parse_years(request)
+        if error:
+            return render(request, "weatherco2app/error.html", {"error": error})
 
-        # 開始年より終了年が前の場合にエラー
-        if end_year < start_year:
-            return render(request, 'weatherco2app/result.html', {"error": "終了年は開始年以降の年を選択してください。"})
-
-        # 日本語の国名をISO3コードに変換
-        country_code = get_iso3_from_japanese_country_name(country)
-
-        if country_code == "Invalid country name":
-            # 国名が無効な場合、エラーメッセージを表示
-            error_message = f"{country}は有効な国名ではありません。正しい国名を入力してください。"
-            return render(request, 'weatherco2app/error.html', {"error": error_message})
-
-        # ISO3コードから英語の国名を取得
-        english_country_name = get_country_name_from_iso3(country_code)
-
-        # World Bank APIからデータ取得
-        try:
-            co2_data = []
-            # 年範囲指定で一括取得（効率化）
-            date_range = f"{start_year}:{end_year}"
-            api_url = f"https://api.worldbank.org/v2/country/{country_code}/indicator/EN.GHG.CO2.MT.CE.AR5?date={date_range}&format=json&per_page=500"
-            
-            # 一時的な遅延や 5xx に耐えるため、再試行つきで API 呼び出し
-            retry = Retry(
-                total=3,
-                connect=3,
-                read=3,
-                backoff_factor=1,
-                status_forcelist=[429, 500, 502, 503, 504],
-                allowed_methods=["GET"],
-                raise_on_status=False,
+        country_code = to_iso3(country)
+        if country_code is None:
+            return render(
+                request,
+                "weatherco2app/error.html",
+                {"error": f"{country}は有効な国名ではありません。正しい国名を入力してください。"},
             )
-            session = requests.Session()
-            session.mount("https://", HTTPAdapter(max_retries=retry))
-            session.mount("http://", HTTPAdapter(max_retries=retry))
 
-            # 接続 10 秒、読み取り 30 秒
-            response = session.get(api_url, timeout=(10, 30))
-            response.raise_for_status()
+        english_country_name = to_english_name(country_code)
 
-            data = response.json()
-
-            if data and len(data) > 1 and data[1]:
-                # データを年でソート
-                for item in sorted(data[1], key=lambda x: x.get('date', ''), reverse=False):
-                    year = item.get('date')
-                    co2_value = item.get('value', None)
-                    if year:
-                        co2_data.append({"year": int(year), "co2_emission": co2_value if co2_value is not None else "No data"})
-                
-                # 指定範囲内のすべての年にデータを埋める
-                existing_years = {item['year'] for item in co2_data}
-                for year in range(start_year, end_year + 1):
-                    if year not in existing_years:
-                        co2_data.append({"year": year, "co2_emission": "No data"})
-                
-                # 年でソート
-                co2_data = sorted(co2_data, key=lambda x: x['year'])
-            else:
-                # データが全くない場合
-                for year in range(start_year, end_year + 1):
-                    co2_data.append({"year": year, "co2_emission": "No data"})
-                    
+        try:
+            co2_data = fetch_co2_data(country_code, start_year, end_year)
         except requests.exceptions.Timeout:
-            return render(request, 'weatherco2app/error.html', {"error": "APIリクエストがタイムアウトしました。しばらく待ってから再度お試しください。"})
-        except requests.exceptions.RequestException as e:
-            return render(request, 'weatherco2app/error.html', {"error": f"データ取得に失敗しました: {str(e)}"})
+            logger.warning("World Bank API timed out for %s", country_code)
+            return render(
+                request,
+                "weatherco2app/error.html",
+                {"error": "APIリクエストがタイムアウトしました。しばらく待ってから再度お試しください。"},
+            )
+        except requests.exceptions.RequestException:
+            logger.exception("World Bank API request failed for %s", country_code)
+            return render(
+                request,
+                "weatherco2app/error.html",
+                {"error": "データ取得に失敗しました。しばらく待ってから再度お試しください。"},
+            )
+        except ValueError:
+            # JSON として解釈できないレスポンスが返ってきた場合
+            logger.exception("World Bank API returned an invalid payload for %s", country_code)
+            return render(
+                request,
+                "weatherco2app/error.html",
+                {"error": "APIから想定外の応答が返されました。しばらく待ってから再度お試しください。"},
+            )
 
-        # グラフ生成
-        graph_data = None
-        if co2_data and isinstance(co2_data, list):
-            years = [item['year'] for item in co2_data]
-            emissions = [item['co2_emission'] if isinstance(item['co2_emission'], (int, float)) else 0 for item in co2_data]
-
-            fig = plt.figure(figsize=(8, 5))
-            plt.bar(years, emissions)
-            plt.title(f"CO₂ Emissions in {english_country_name} from {start_year} to {end_year}", fontname='DejaVu Sans')
-            plt.xlabel("Year")
-            plt.ylabel("CO₂ Emissions (MtCO2e)")
-            plt.tight_layout()
-
-            # 画像をBase64にエンコード
-            buffer = BytesIO()
-            plt.savefig(buffer, format='png')
-            buffer.seek(0)
-            graph_data = base64.b64encode(buffer.read()).decode('utf-8')
-            buffer.close()
-            
-            # メモリリーク防止のためグラフをクローズ
-            plt.close(fig)
-
-        context = {
-            'country': country,
-            'start_year': start_year,
-            'end_year': end_year,
-            'co2_data': co2_data,
-            'graph_data': graph_data,  # Base64エンコードされた画像データ
-        }
-
-        # 結果をセッションに保存
-        request.session['co2_data'] = co2_data
-        request.session['country'] = country
-        request.session['start_year'] = start_year
-        request.session['end_year'] = end_year
-        request.session['graph_data'] = graph_data
-
-        return render(request, 'weatherco2app/result.html', context)
-
-    elif request.method == "GET":
-        # ダウンロードリクエストの処理
-        if 'download' in request.GET:
-            co2_data = request.session.get('co2_data')
-            country = request.session.get('country')
-
-            if not co2_data or not country:
-                messages.error(request, "データが見つかりません。再度検索してください。")
-                return redirect('weatherco2app:user_input')
-
-            if request.GET['download'] == 'csv':
-                return download_csv(co2_data, country)
-            elif request.GET['download'] == 'excel':
-                return download_excel(co2_data, country)
-
-        # 通常のGETリクエスト（結果の表示）
-        co2_data = request.session.get('co2_data')
-        country = request.session.get('country')
-        start_year = request.session.get('start_year')
-        end_year = request.session.get('end_year')
-        graph_data = request.session.get('graph_data')
-
-        if not co2_data:
-            return render(request, 'weatherco2app/user_input_form.html')
+        graph_data = build_graph(
+            co2_data,
+            f"CO₂ Emissions in {english_country_name} from {start_year} to {end_year}",
+        )
 
         context = {
-            'country': country,
-            'start_year': start_year,
-            'end_year': end_year,
-            'co2_data': co2_data,
-            'graph_data': graph_data,
+            "country": country,
+            "start_year": start_year,
+            "end_year": end_year,
+            "co2_data": co2_data,
+            "graph_data": graph_data,  # Base64 エンコードされた画像データ
         }
-        return render(request, 'weatherco2app/result.html', context)
 
-    return render(request, 'weatherco2app/user_input_form.html')
+        # ダウンロードと再表示に使うため、結果をセッションに保存する
+        request.session["co2_data"] = co2_data
+        request.session["country"] = country
+        request.session["start_year"] = start_year
+        request.session["end_year"] = end_year
+        request.session["graph_data"] = graph_data
 
-# CO2データをCSVとしてダウンロード
+        return render(request, "weatherco2app/result.html", context)
+
+    # GET: ダウンロード要求、または直前の検索結果の再表示
+    co2_data = request.session.get("co2_data")
+    country = request.session.get("country")
+
+    if "download" in request.GET:
+        if not co2_data or not country:
+            messages.error(request, "データが見つかりません。再度検索してください。")
+            return redirect("weatherco2app:user_input")
+
+        if request.GET["download"] == "csv":
+            return download_csv(co2_data, country)
+        if request.GET["download"] == "excel":
+            return download_excel(co2_data, country)
+
+    if not co2_data:
+        return render(request, "weatherco2app/user_input_form.html")
+
+    context = {
+        "country": country,
+        "start_year": request.session.get("start_year"),
+        "end_year": request.session.get("end_year"),
+        "co2_data": co2_data,
+        "graph_data": request.session.get("graph_data"),
+    }
+    return render(request, "weatherco2app/result.html", context)
+
+
+def _attachment_headers(response, filename):
+    """日本語ファイル名でも壊れないよう、RFC 6266 形式でヘッダーを設定する。"""
+    quoted = urllib.parse.quote(filename)
+    response["Content-Disposition"] = (
+        f"attachment; filename=\"{quoted}\"; filename*=UTF-8''{quoted}"
+    )
+    return response
+
+
 def download_csv(co2_data, country):
-   
-    # レスポンスの設定
-    response = HttpResponse(content_type='text/csv')
-    safe_filename = urllib.parse.quote(f"{country}_co2_data.csv")
-    response['Content-Disposition'] = f'attachment; filename="{safe_filename}"; filename*=UTF-8\'\'{safe_filename}'
+    """CO₂ データを CSV としてダウンロードさせる。"""
+    response = HttpResponse(content_type="text/csv")
+    _attachment_headers(response, f"{country}_co2_data.csv")
 
-    # CSV書き込み
     writer = csv.writer(response)
-    writer.writerow(['Year', 'CO2 Emission (MtCO2e)'])
-
+    writer.writerow(["Year", "CO2 Emission (MtCO2e)"])
     for item in co2_data:
-        writer.writerow([item['year'], item['co2_emission']])
+        writer.writerow([item["year"], item["co2_emission"]])
 
     return response
 
-# CO2データをExcelファイルとしてダウンロード
+
 def download_excel(co2_data, country):
+    """CO₂ データを Excel ファイルとしてダウンロードさせる。"""
+    df = pd.DataFrame(co2_data).rename(columns={"co2_emission": "CO2 Emission (MtCO2e)"})
 
-    # pandasを使ってExcelファイルを生成
-    df = pd.DataFrame(co2_data)
+    response = HttpResponse(
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    _attachment_headers(response, f"{country}_co2_data.xlsx")
 
-    # カラム名を変更して単位を追加
-    df = df.rename(columns={'co2_emission': 'CO2 Emission (MtCO2e)'})
-
-    # Excel出力
-    response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    safe_filename = urllib.parse.quote(f"{country}_co2_data.xlsx")
-    response['Content-Disposition'] = f'attachment; filename="{safe_filename}"; filename*=UTF-8\'\'{safe_filename}'
-
-    # Excelに書き込み
-    with pd.ExcelWriter(response, engine='openpyxl') as writer:
-        df.to_excel(writer, index=False, sheet_name='CO2 Emissions')
+    with pd.ExcelWriter(response, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="CO2 Emissions")
 
     return response
