@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 import requests  # noqa: E402
 from django.contrib import messages  # noqa: E402
+from django.core.cache import cache  # noqa: E402
 from django.http import HttpResponse  # noqa: E402
 from django.shortcuts import redirect, render  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
@@ -117,11 +118,26 @@ def _get_within_budget(session, url, params):
     )
 
 
+def _cache_key(iso3_code, start_year, end_year):
+    """キャッシュキー。保存形式を変えたら ``v1`` を上げて古い値を無効化する。"""
+    return f"co2:v1:{iso3_code}:{start_year}:{end_year}"
+
+
 def fetch_co2_data(iso3_code, start_year, end_year):
-    """World Bank API から CO₂ 排出量を取得し、年の昇順で返す。
+    """CO₂ 排出量を取得し、年の昇順で返す。
+
+    同じ国・期間の問い合わせはキャッシュから返し、World Bank API を叩かない。
+    取得に失敗した場合はキャッシュに保存しない（一時的な障害を長時間
+    保持してしまうと、API が復旧しても画面が直らなくなるため）。
 
     データが無い年も ``NO_DATA`` で埋めて、指定期間が途切れないようにする。
     """
+    key = _cache_key(iso3_code, start_year, end_year)
+    cached = cache.get(key)
+    if cached is not None:
+        logger.info("Cache hit: %s", key)
+        return cached
+
     api_url = WORLD_BANK_API.format(iso3=iso3_code, indicator=WORLD_BANK_INDICATOR)
     params = {
         "date": f"{start_year}:{end_year}",
@@ -144,10 +160,14 @@ def fetch_co2_data(iso3_code, start_year, end_year):
             value = item.get("value")
             by_year[int(year)] = value if value is not None else NO_DATA
 
-    return [
+    co2_data = [
         {"year": year, "co2_emission": by_year.get(year, NO_DATA)}
         for year in range(start_year, end_year + 1)
     ]
+
+    # ここに到達するのは取得に成功したときだけ。失敗時は上で例外が送出される。
+    cache.set(key, co2_data)
+    return co2_data
 
 
 def build_graph(co2_data, title):

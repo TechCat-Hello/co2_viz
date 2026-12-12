@@ -111,6 +111,25 @@ else:
         }
     }
 
+# World Bank API のレスポンスを保存するキャッシュ。
+# CO₂ 排出量は年次で更新される統計なので、長めに保持してよい。
+#
+# プロセス内キャッシュ（LocMemCache）ではなく DB キャッシュを使う理由:
+#   - Heroku の dyno は 1 日 1 回再起動するため、プロセス内だと毎日消える
+#   - gunicorn が複数ワーカーで動くと、ワーカーごとに別のキャッシュになる
+#   - Postgres はセッション用に既に使っており、追加のアドオンが要らない
+# テーブルは Procfile の release フェーズで `createcachetable` が作成する。
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.db.DatabaseCache',
+        'LOCATION': 'co2_data_cache',
+        'TIMEOUT': 60 * 60 * 24,  # 24 時間
+        'OPTIONS': {
+            'MAX_ENTRIES': 1000,
+        },
+    }
+}
+
 
 # ログインを持たないアプリなので、ユーザー認証関連の設定は置いていない。
 

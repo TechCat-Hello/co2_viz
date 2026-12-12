@@ -28,6 +28,7 @@
 | グラフ描画 | matplotlib（`Agg` バックエンド） |
 | データソース | [World Bank Indicators API](https://datahelpdesk.worldbank.org/knowledgebase/articles/889392)（指標: `EN.GHG.CO2.MT.CE.AR5`） |
 | DB | PostgreSQL（本番） / SQLite（開発） |
+| キャッシュ | Django DB キャッシュ（API レスポンスを24時間保持） |
 | 配信 | Gunicorn + WhiteNoise |
 | インフラ | Heroku |
 | CI | GitHub Actions（ruff による Lint + Django テスト） |
@@ -108,6 +109,7 @@ python -c "from django.core.management.utils import get_random_secret_key as k; 
 
 ```bash
 python manage.py migrate
+python manage.py createcachetable   # API レスポンス用のキャッシュテーブルを作成
 python manage.py runserver
 ```
 
@@ -168,6 +170,13 @@ ruff check .
 - **API 障害への耐性**: World Bank API への問い合わせに再試行（429 / 5xx）と
   タイムアウトを設定し、障害時はエラー画面を返します。
   例外の詳細は画面に出さずログにのみ記録します。
+- **外部 API への依存を減らすキャッシュ**: CO₂ 排出量は年次更新の統計なので、
+  国・期間ごとの取得結果を **24 時間キャッシュ**し、同じ検索では World Bank API を
+  叩きません。バックエンドにプロセス内キャッシュではなく DB キャッシュを選んだのは、
+  Heroku の dyno が 1 日 1 回再起動し、gunicorn も複数ワーカーで動くためです
+  （Postgres はセッション用に既に使っており、追加のアドオンは不要）。
+  **失敗はキャッシュしません** — 一時的な障害を 24 時間保持すると、API が復旧しても
+  画面が直らなくなるためです。
 - **プラットフォーム制約に合わせた時間設計**: Heroku のルーターは 30 秒で応答が
   ないとアプリの処理を待たずに H12 を返すため、そのままでは Django のエラー画面に
   到達できず「Application error」が表示されてしまいます。そこで再試行・待機を含む

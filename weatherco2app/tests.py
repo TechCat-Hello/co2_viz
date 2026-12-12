@@ -2,6 +2,7 @@
 
 HTTPS 強制（SECURE_SSL_REDIRECT）は本番向けの設定なので、
 ビュー経由のテストでは無効にしてアプリ自身の挙動だけを検証する。
+キャッシュはテスト間で共有されないよう、プロセス内キャッシュに差し替えて毎回空にする。
 """
 
 import base64
@@ -9,11 +10,25 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import requests
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from weatherco2app import views
 from weatherco2app.countries import to_english_name, to_iso3
+
+TEST_CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+}
+
+
+@override_settings(CACHES=TEST_CACHES)
+class CacheIsolatedTestCase(TestCase):
+    """キャッシュが前のテストの結果を持ち越さないようにする基底クラス。"""
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
 
 
 def fake_world_bank_payload(rows):
@@ -77,7 +92,7 @@ class CountryLookupTests(TestCase):
         self.assertEqual(to_english_name("XXX"), "XXX")
 
 
-class FetchCo2DataTests(TestCase):
+class FetchCo2DataTests(CacheIsolatedTestCase):
     def test_years_missing_from_the_api_are_filled_with_no_data(self):
         rows = [
             {"date": "2000", "value": 1000.0},
@@ -121,7 +136,7 @@ class FetchCo2DataTests(TestCase):
         self.assertEqual([item["year"] for item in result], [2000, 2001, 2002])
 
 
-class ApiTimeBudgetTests(TestCase):
+class ApiTimeBudgetTests(CacheIsolatedTestCase):
     """Heroku のルーターは 30 秒で H12 を返し、Django のエラー画面も表示できない。
 
     上流がハングしたときに「Application error」ではなく自前のエラー画面を
@@ -164,6 +179,48 @@ class ApiTimeBudgetTests(TestCase):
         self.assertEqual(result, [{"year": 2000, "co2_emission": 1.0}])
 
 
+class CacheTests(CacheIsolatedTestCase):
+    """World Bank API は不安定なので、同じ問い合わせを繰り返し叩かない。"""
+
+    def test_a_repeated_search_is_served_from_the_cache(self):
+        rows = [{"date": "2000", "value": 310.3327}]
+        payload = fake_world_bank_payload(rows)
+
+        with patched_session(payload) as session:
+            first = views.fetch_co2_data("ESP", 2000, 2000)
+        with patched_session(payload) as session_again:
+            second = views.fetch_co2_data("ESP", 2000, 2000)
+
+        self.assertEqual(session.get.call_count, 1)
+        self.assertEqual(session_again.get.call_count, 0, "2回目は API を叩いてはいけない")
+        self.assertEqual(first, second)
+
+    def test_a_failed_request_is_not_cached(self):
+        # 一時的な障害を 24 時間キャッシュしてしまうと、API が復旧しても画面が直らない
+        with patched_session(exception=requests.exceptions.Timeout()):
+            with self.assertRaises(requests.exceptions.Timeout):
+                views.fetch_co2_data("ESP", 2000, 2000)
+
+        rows = [{"date": "2000", "value": 310.3327}]
+        with patched_session(fake_world_bank_payload(rows)) as session:
+            result = views.fetch_co2_data("ESP", 2000, 2000)
+
+        self.assertEqual(session.get.call_count, 1, "復旧後は API を叩き直す必要がある")
+        self.assertEqual(result, [{"year": 2000, "co2_emission": 310.3327}])
+
+    def test_different_countries_and_periods_do_not_share_an_entry(self):
+        with patched_session(fake_world_bank_payload([{"date": "2000", "value": 1.0}])):
+            spain = views.fetch_co2_data("ESP", 2000, 2000)
+        with patched_session(fake_world_bank_payload([{"date": "2000", "value": 2.0}])):
+            france = views.fetch_co2_data("FRA", 2000, 2000)
+        with patched_session(fake_world_bank_payload([{"date": "2001", "value": 3.0}])):
+            spain_other_year = views.fetch_co2_data("ESP", 2001, 2001)
+
+        self.assertEqual(spain, [{"year": 2000, "co2_emission": 1.0}])
+        self.assertEqual(france, [{"year": 2000, "co2_emission": 2.0}])
+        self.assertEqual(spain_other_year, [{"year": 2001, "co2_emission": 3.0}])
+
+
 class BuildGraphTests(TestCase):
     def test_graph_is_returned_as_a_base64_encoded_png(self):
         co2_data = [
@@ -180,8 +237,9 @@ class BuildGraphTests(TestCase):
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
-class SubmitDataTests(TestCase):
+class SubmitDataTests(CacheIsolatedTestCase):
     def setUp(self):
+        super().setUp()
         self.url = reverse("weatherco2app:submit_data")
 
     def post(self, **overrides):
@@ -249,8 +307,9 @@ class SubmitDataTests(TestCase):
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
-class DownloadTests(TestCase):
+class DownloadTests(CacheIsolatedTestCase):
     def setUp(self):
+        super().setUp()
         self.url = reverse("weatherco2app:submit_data")
         rows = [{"date": "2000", "value": 1234.5}, {"date": "2001", "value": None}]
         with patched_session(fake_world_bank_payload(rows)):
