@@ -9,13 +9,14 @@ import base64
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
+import pycountry
 import requests
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from weatherco2app import views
-from weatherco2app.countries import to_english_name, to_iso3
+from weatherco2app.countries import COUNTRY_GROUPS, to_english_name, to_iso3
 from weatherco2app.management.commands.warm_cache import Command as WarmCacheCommand
 
 TEST_CACHES = {
@@ -258,6 +259,41 @@ class CacheTests(CacheIsolatedTestCase):
 
         self.assertEqual(session.get.call_count, 1)
         self.assertEqual(refreshed, {2000: 9.0})
+
+
+class CountryTableTests(TestCase):
+    """国の一覧は手で保守するデータなので、壊れていないことを機械的に確かめる。"""
+
+    def test_every_entry_has_a_real_iso3_code_and_is_listed_once(self):
+        # コードを打ち間違えても例外は出ず、その国だけ常に「No data」になる。
+        # 表示名が重複していると、後ろの定義が前を上書きして気づけない。
+        entries = [(name, iso3) for _region, members in COUNTRY_GROUPS for name, iso3 in members]
+        names = [name for name, _iso3 in entries]
+        codes = [iso3 for _name, iso3 in entries]
+
+        unknown = [iso3 for iso3 in codes if pycountry.countries.get(alpha_3=iso3) is None]
+        self.assertEqual(unknown, [], "ISO3 コードが存在しません")
+        self.assertEqual(len(names), len(set(names)), "表示名が重複しています")
+        self.assertEqual(len(codes), len(set(codes)), "同じ国が二重に登録されています")
+
+    def test_every_selectable_country_passes_server_side_validation(self):
+        for _region, members in COUNTRY_GROUPS:
+            for name, iso3 in members:
+                with self.subTest(country=name):
+                    self.assertEqual(to_iso3(name), iso3)
+
+
+@override_settings(SECURE_SSL_REDIRECT=False)
+class InputFormTests(TestCase):
+    def test_the_form_offers_the_countries_as_a_dropdown(self):
+        # 文脈の受け渡しを忘れても画面は 200 で表示され、
+        # 選択肢が空のまま誰も気づかない、という壊れ方をする。
+        response = self.client.get(reverse("weatherco2app:user_input"))
+
+        self.assertContains(response, '<select id="country" name="country"', html=False)
+        self.assertContains(response, '<optgroup label="アジア">', html=False)
+        self.assertContains(response, '<option value="日本">日本</option>', html=False)
+        self.assertContains(response, '<option value="フィンランド">', html=False)
 
 
 class WarmCacheCommandTests(TestCase):

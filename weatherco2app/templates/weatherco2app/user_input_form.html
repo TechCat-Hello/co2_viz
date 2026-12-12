@@ -52,9 +52,18 @@
             <form method="POST" action="{% url 'weatherco2app:submit_data' %}">
                 {% csrf_token %}
                 
-                <!-- 国名入力 -->
+                <!-- 国名選択（自由入力にすると対応国が分からず入力ミスになるためプルダウン） -->
                 <label for="country">国名：</label>
-                <input type="text" id="country" name="country" placeholder="国名" required><br><br>
+                <select id="country" name="country" class="form-select" required>
+                    <option value="">選択してください</option>
+                    {% for region, members in country_groups %}
+                        <optgroup label="{{ region }}">
+                            {% for name, iso3 in members %}
+                                <option value="{{ name }}">{{ name }}</option>
+                            {% endfor %}
+                        </optgroup>
+                    {% endfor %}
+                </select><br><br>
                 
                 <!-- 開始年の入力（1960年から2024年） -->
                 <label for="start_year">開始年:1960年以降（例: 2005）:</label>
@@ -73,6 +82,7 @@
     <div style="margin-top: 20px; padding: 10px; border: 1px solid hsl(150, 27%, 87%); background-color: #f9f9f9;">
         <p><strong>ご利用にあたって</strong></p>
         <ul>
+            <li>対象は、世界銀行がCO₂排出量データを提供している主要国に絞っています。</li>
             <li>このアプリで取得できるCO₂排出量データの期間は、世界銀行のAPIを通じて提供されるもので、国によって異なります。</li>
             <li>一般的に、世界銀行のデータベース「World Development Indicators（WDI）」では、1960年から最新の年までのデータが提供されています。</li>
             <li>ただし、CO₂排出量データは多くの場合、1970年代以降のデータが利用可能で、最新のデータは数年前のものとなる場合があります。</li>

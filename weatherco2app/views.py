@@ -18,7 +18,7 @@ from django.http import HttpResponse  # noqa: E402
 from django.shortcuts import redirect, render  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
 
-from .countries import to_english_name, to_iso3  # noqa: E402
+from .countries import COUNTRY_GROUPS, to_english_name, to_iso3  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -234,9 +234,18 @@ def _parse_years(request):
     return start_year, end_year, None
 
 
+def _render_input_form(request):
+    """国名のプルダウンを組み立てて入力フォームを表示する。"""
+    return render(
+        request,
+        "weatherco2app/user_input_form.html",
+        {"country_groups": COUNTRY_GROUPS},
+    )
+
+
 def user_input_view(request):
     """ユーザー入力フォームを表示する。"""
-    return render(request, "weatherco2app/user_input_form.html")
+    return _render_input_form(request)
 
 
 def submit_data(request):
@@ -319,7 +328,7 @@ def submit_data(request):
             return download_excel(co2_data, country)
 
     if not co2_data:
-        return render(request, "weatherco2app/user_input_form.html")
+        return _render_input_form(request)
 
     context = {
         "country": country,
