@@ -182,7 +182,7 @@ class ApiTimeBudgetTests(CacheIsolatedTestCase):
 
 
 class CacheTests(CacheIsolatedTestCase):
-    """World Bank API は不安定なので、同じ問い合わせを繰り返し叩かない。"""
+    """World Bank API は不安定なので、同じ問い合わせを繰り返さない。"""
 
     def test_a_repeated_search_is_served_from_the_cache(self):
         rows = [{"date": "2000", "value": 310.3327}]
@@ -194,7 +194,7 @@ class CacheTests(CacheIsolatedTestCase):
             second = views.fetch_co2_data("ESP", 2000, 2000)
 
         self.assertEqual(session.get.call_count, 1)
-        self.assertEqual(session_again.get.call_count, 0, "2回目は API を叩いてはいけない")
+        self.assertEqual(session_again.get.call_count, 0, "2回目は API を呼び出してはいけない")
         self.assertEqual(first, second)
 
     def test_a_failed_request_is_not_cached(self):
@@ -207,7 +207,7 @@ class CacheTests(CacheIsolatedTestCase):
         with patched_session(fake_world_bank_payload(rows)) as session:
             result = views.fetch_co2_data("ESP", 2000, 2000)
 
-        self.assertEqual(session.get.call_count, 1, "復旧後は API を叩き直す必要がある")
+        self.assertEqual(session.get.call_count, 1, "復旧後は API を呼び直す必要がある")
         self.assertEqual(result, [{"year": 2000, "co2_emission": 310.3327}])
 
     def test_different_countries_do_not_share_an_entry(self):
@@ -221,7 +221,7 @@ class CacheTests(CacheIsolatedTestCase):
 
     def test_another_period_of_a_cached_country_does_not_call_the_api(self):
         # キャッシュを国単位にしている理由そのもの。
-        # 期間を変えても API を叩かないので、事前に全 72 か国を埋めれば
+        # 期間を変えても API を呼び出さないので、事前に全 100 か国を埋めれば
         # どんな期間を入力されても即座に表示できる。
         rows = [
             {"date": "2000", "value": 1.0},
@@ -234,7 +234,7 @@ class CacheTests(CacheIsolatedTestCase):
         with patched_session(fake_world_bank_payload([])) as session:
             other_period = views.fetch_co2_data("ESP", 2001, 2002)
 
-        self.assertEqual(session.get.call_count, 0, "別の期間でも API を叩いてはいけない")
+        self.assertEqual(session.get.call_count, 0, "別の期間でも API を呼び出してはいけない")
         self.assertEqual(
             other_period,
             [
