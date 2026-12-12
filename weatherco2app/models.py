@@ -1,5 +1,2 @@
-from django.db import models
-
-class ExampleModel(models.Model):
-    name = models.CharField(max_length=100)
-    created_at = models.DateTimeField(auto_now_add=True)
+# このアプリは World Bank API から取得したデータをその場で描画するだけなので、
+# 永続化するモデルは持たない。データベースは Django のセッション管理にのみ使う。

@@ -1,7 +1,8 @@
-from pathlib import Path
 import os
+from pathlib import Path
+
+import dj_database_url
 from dotenv import load_dotenv
-import dj_database_url  
 
 load_dotenv()
 
@@ -22,18 +23,29 @@ if not ALLOWED_HOSTS or ALLOWED_HOSTS == ['']:
     else:
         raise ValueError("ALLOWED_HOSTS must be set for production environments")
 
-# セッションのセキュリティ設定
-SESSION_COOKIE_SECURE = True  # セッションIDをHTTPS経由でのみ送信
+# HTTPS 前提のセキュリティ設定。
+# ローカル開発は http で動かすため、DEBUG=True のときは無効にする
+# （有効にするとローカルで https へリダイレクトされ、Cookie も送信されない）。
+SESSION_COOKIE_SECURE = not DEBUG  # セッションIDをHTTPS経由でのみ送信
+CSRF_COOKIE_SECURE = not DEBUG  # CSRFトークンをHTTPS経由でのみ送信
+SECURE_SSL_REDIRECT = not DEBUG  # HTTPでアクセスするとHTTPSにリダイレクト
 
-# CSRFトークンのセキュリティ設定
-CSRF_COOKIE_SECURE = True  # CSRFトークンをHTTPS経由でのみ送信
+# HSTS（本番のみ）
+SECURE_HSTS_SECONDS = 0 if DEBUG else 31536000  # 1年間のHSTS有効期限
+SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG  # サブドメインにもHSTSを適用
+SECURE_HSTS_PRELOAD = not DEBUG  # HSTSプリロードリストに追加
 
-#HTTPSを強制
-SECURE_SSL_REDIRECT = True  # HTTPでアクセスするとHTTPSにリダイレクトされる   
+# Heroku はロードバランサーで TLS を終端するため、
+# 元のリクエストが HTTPS だったかはこのヘッダーで判断する。
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
-SECURE_HSTS_SECONDS = 31536000  # 1年間のHSTS有効期限
-SECURE_HSTS_INCLUDE_SUBDOMAINS = True  # サブドメインにもHSTSを適用
-SECURE_HSTS_PRELOAD = True  # HSTSプリロードリストに追加
+# Cookie を同一サイトに限定し、JavaScript から読めないようにする
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
+
+# リファラー経由で URL が外部に漏れないようにする
+SECURE_REFERRER_POLICY = 'same-origin'
 
 #ベースディレクトリにstaticfilesフォルダを作成、静的ファイルを保存
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
@@ -41,25 +53,25 @@ STATIC_URL = '/static/'
 
 # Application definition
 
+# 管理画面は使わないため django.contrib.admin は入れていない
+# （ログインを持たない公開アプリなので、/admin/ を公開しないことで攻撃面を減らす）。
 INSTALLED_APPS = [
-    'django.contrib.admin',
-    'django.contrib.auth',
     'django.contrib.contenttypes',
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'weatherco2app'
+    'weatherco2app',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # WhiteNoise は SecurityMiddleware の直後に置くことが推奨されている
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
-    'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'whitenoise.middleware.WhiteNoiseMiddleware',
 ]
 
 ROOT_URLCONF = 'weatherco2project.urls'
@@ -67,13 +79,12 @@ ROOT_URLCONF = 'weatherco2project.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS':  [BASE_DIR / 'templates'],    
+        'DIRS': [],  # テンプレートはアプリ配下（weatherco2app/templates/）に置く
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
                 'django.template.context_processors.debug',
                 'django.template.context_processors.request',
-                'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
             ],
         },
@@ -101,30 +112,45 @@ else:
     }
 
 
-AUTH_PASSWORD_VALIDATORS = [
-    {
-        'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator',
-    },
-    {
-        'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator',
-    },
-    {
-        'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator',
-    },
-    {
-        'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator',
-    },
-]
+# ログインを持たないアプリなので、ユーザー認証関連の設定は置いていない。
 
+LANGUAGE_CODE = 'ja'
 
-LANGUAGE_CODE = 'en-us'
-
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'Asia/Tokyo'
 
 USE_I18N = True
 
 USE_TZ = True
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+# Heroku ではログは標準出力に書き出すと heroku logs で確認できる
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'simple': {
+            'format': '{levelname} {name} {message}',
+            'style': '{',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'simple',
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': 'INFO',
+    },
+    'loggers': {
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+    },
+}
 
 
