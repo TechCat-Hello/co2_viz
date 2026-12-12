@@ -364,7 +364,9 @@ def download_csv(co2_data, country):
 
 def download_excel(co2_data, country):
     """CO₂ データを Excel ファイルとしてダウンロードさせる。"""
-    df = pd.DataFrame(co2_data).rename(columns={"co2_emission": "CO2 Emission (MtCO2e)"})
+    df = pd.DataFrame(co2_data).rename(
+        columns={"year": "Year", "co2_emission": "CO2 Emission (MtCO2e)"}
+    )
 
     response = HttpResponse(
         content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
