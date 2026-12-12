@@ -21,7 +21,7 @@ import requests
 from django.core.management.base import BaseCommand
 
 from weatherco2app.countries import COUNTRY_TO_ISO3
-from weatherco2app.views import load_country_data
+from weatherco2app.views import NO_DATA, load_country_data
 
 
 class Command(BaseCommand):
@@ -49,6 +49,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         pending = sorted(set(COUNTRY_TO_ISO3.values()))
         total = len(pending)
+        no_data = []
         self.stdout.write(f"{total} か国のデータをキャッシュします")
 
         for attempt in range(1, options["retries"] + 1):
@@ -69,7 +70,16 @@ class Command(BaseCommand):
                     failed.append(iso3)
                     self.stdout.write(f"  {iso3}: 失敗 ({type(exc).__name__})")
                 else:
-                    self.stdout.write(f"  {iso3}: {len(by_year)} 年分")
+                    # 値が 1 件も無い国は、選べるのに必ず「No data」になる。
+                    # 一覧に混ざっていても気づきにくいので、ここで目立たせる。
+                    years = sum(1 for value in by_year.values() if value != NO_DATA)
+                    if years:
+                        self.stdout.write(f"  {iso3}: {years} 年分")
+                    else:
+                        no_data.append(iso3)
+                        self.stdout.write(
+                            self.style.WARNING(f"  {iso3}: データなし（一覧から外すか要検討）")
+                        )
             pending = failed
 
         cached = total - len(pending)
@@ -88,4 +98,11 @@ class Command(BaseCommand):
         else:
             self.stdout.write(
                 self.style.SUCCESS(f"{cached}/{total} か国すべてをキャッシュしました")
+            )
+
+        if no_data:
+            self.stdout.write(
+                self.style.WARNING(
+                    f"World Bank にデータが無い国: {', '.join(sorted(set(no_data)))}"
+                )
             )
